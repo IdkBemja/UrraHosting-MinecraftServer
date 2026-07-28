@@ -1,0 +1,38 @@
+# Secrets / local config
+.env
+.env.local
+*.env
+!.env.example
+
+# Per-instance persistent data (bind mount root)
+instances/
+data/
+uploads/
+backups/
+
+# Server binaries and content (not template code)
+server.jar
+*.jar
+!dashboard/**/*.jar
+mods/*
+plugins/*
+!mods/.gitkeep
+!plugins/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code session artifacts
+.claude/
+plan.md

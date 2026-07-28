@@ -1,0 +1,187 @@
+name: mc-${INSTANCE_ID}
+
+# RCON never gets a `ports:` entry anywhere in this file: it must only be
+# reachable on the internal network, from the dashboard and docker-proxy
+# containers of THIS instance. Two instances started from two copies of this
+# template use different INSTANCE_ID values, so their networks/container
+# names never collide and cannot see each other.
+#
+# Every contract variable is passed via `environment:` + interpolation
+# (the x-instance-env anchor below), never via `env_file: .env`. env_file
+# is a literal path baked into this file - it would NOT respect
+# `docker compose --env-file other.env up`, so a second instance launched
+# that way would silently inherit the first instance's secrets from the
+# real ./.env instead of its own. Interpolated `${VAR}` values, by
+# contrast, always come from whatever env source Compose is actually using
+# (--env-file, exported shell vars, or the auto-loaded ./.env).
+x-instance-env: &instance-env
+  INSTANCE_ID: ${INSTANCE_ID}
+  DATA_DIR: ${DATA_DIR}
+  SERVER_PORT: ${SERVER_PORT}
+  DASHBOARD_PORT: ${DASHBOARD_PORT}
+  PUBLIC_BASE_DOMAIN: ${PUBLIC_BASE_DOMAIN:-}
+  PUBLIC_SERVER_ADDRESS: ${PUBLIC_SERVER_ADDRESS:-}
+  EULA: ${EULA}
+  SERVER_TYPE: ${SERVER_TYPE}
+  MINECRAFT_VERSION: ${MINECRAFT_VERSION}
+  SERVER_JAR: ${SERVER_JAR}
+  JAVA_VERSION: ${JAVA_VERSION}
+  MAX_PLAYERS: ${MAX_PLAYERS}
+  MOTD: ${MOTD}
+  ONLINE_MODE: ${ONLINE_MODE}
+  DIFFICULTY: ${DIFFICULTY}
+  GAMEMODE: ${GAMEMODE}
+  LEVEL_NAME: ${LEVEL_NAME}
+  RCON_PASSWORD: ${RCON_PASSWORD}
+  APP_USER: ${APP_USER}
+  APP_PASSWORD: ${APP_PASSWORD}
+  APP_SECRET: ${APP_SECRET}
+  SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE}
+  DEBUG: ${DEBUG}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB}
+  SERVER_CPU_LIMIT: ${SERVER_CPU_LIMIT}
+  SERVER_CPU_RESERVATION: ${SERVER_CPU_RESERVATION}
+  SERVER_MEMORY_LIMIT: ${SERVER_MEMORY_LIMIT}
+  SERVER_MEMORY_RESERVATION: ${SERVER_MEMORY_RESERVATION}
+  SERVER_STORAGE_LIMIT_GB: ${SERVER_STORAGE_LIMIT_GB}
+  DASHBOARD_CPU_LIMIT: ${DASHBOARD_CPU_LIMIT}
+  DASHBOARD_MEMORY_LIMIT: ${DASHBOARD_MEMORY_LIMIT}
+
+services:
+  minecraft:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVER_PORT: ${SERVER_PORT}
+    container_name: ${INSTANCE_ID}_minecraft_server
+    restart: unless-stopped
+    environment:
+      <<: *instance-env
+      RCON_PORT: "25575"
+    ports:
+      - "${SERVER_PORT}:${SERVER_PORT}/tcp"
+      - "${SERVER_PORT}:${SERVER_PORT}/udp"
+    volumes:
+      - ${DATA_DIR}/server:/minecraft/server
+      - ${DATA_DIR}/plugins:/minecraft/server/plugins
+      - ${DATA_DIR}/mods:/minecraft/server/mods
+    networks:
+      - internal
+      - public
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "</dev/tcp/127.0.0.1/${SERVER_PORT}"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+      start_period: 60s
+    stop_grace_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "${SERVER_CPU_LIMIT}"
+          memory: ${SERVER_MEMORY_LIMIT}
+        reservations:
+          cpus: "${SERVER_CPU_RESERVATION}"
+          memory: ${SERVER_MEMORY_RESERVATION}
+    labels:
+      com.urrahosting.instance: ${INSTANCE_ID}
+      com.urrahosting.role: minecraft-server
+
+  # Minimal, scoped Docker API surface for the dashboard. The dashboard never
+  # touches /var/run/docker.sock directly; it talks to this proxy over the
+  # internal network only. EXEC stays disabled on purpose: the dashboard
+  # talks to Minecraft's RCON port directly instead of `docker exec`, so it
+  # never needs exec access into the game container.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: ${INSTANCE_ID}_docker_proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      EXEC: 0
+      IMAGES: 0
+      NETWORKS: 0
+      VOLUMES: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      NODES: 0
+      PLUGINS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      AUTH: 0
+      SECRETS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+    labels:
+      com.urrahosting.instance: ${INSTANCE_ID}
+      com.urrahosting.role: docker-proxy
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: ${INSTANCE_ID}_minecraft_dashboard
+    restart: unless-stopped
+    environment:
+      <<: *instance-env
+      DOCKER_HOST: tcp://docker-proxy:2375
+      MINECRAFT_CONTAINER_NAME: ${INSTANCE_ID}_minecraft_server
+      RCON_HOST: minecraft
+      RCON_PORT: "25575"
+    ports:
+      - "${DASHBOARD_PORT}:${DASHBOARD_PORT}"
+    volumes:
+      - ${DATA_DIR}/server:/data/server
+      - ${DATA_DIR}/plugins:/data/plugins
+      - ${DATA_DIR}/mods:/data/mods
+      - ${DATA_DIR}/uploads:/data/uploads
+      - ${DATA_DIR}/backups:/data/backups
+      - ${DATA_DIR}/panel:/data/panel
+    depends_on:
+      - minecraft
+      - docker-proxy
+    networks:
+      - internal
+      - public
+    deploy:
+      resources:
+        limits:
+          cpus: "${DASHBOARD_CPU_LIMIT}"
+          memory: ${DASHBOARD_MEMORY_LIMIT}
+    labels:
+      com.urrahosting.instance: ${INSTANCE_ID}
+      com.urrahosting.role: dashboard
+
+networks:
+  internal:
+    name: mc_${INSTANCE_ID}_internal
+    internal: true
+    labels:
+      com.urrahosting.instance: ${INSTANCE_ID}
+  public:
+    name: mc_${INSTANCE_ID}_public
+    labels:
+      com.urrahosting.instance: ${INSTANCE_ID}
